@@ -1,6 +1,6 @@
 // Vite exposes env vars prefixed with VITE_
 const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || 'http://localhost:8000/api/v1';
-const WS_BASE_URL = import.meta.env.VITE_WS_BASE_URL || 'ws://localhost:8000/api/v1';
+const WS_BASE_URL = import.meta.env.VITE_WS_BASE_URL;
 
 /**
  * Build a WebSocket URL for a given path, handling protocol detection for production.

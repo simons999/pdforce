@@ -11,8 +11,7 @@ _ai_service = AIService()
 
 async def _read_settings() -> dict[str, str]:
     db = await get_db()
-    cursor = await db.execute("SELECT key, value FROM settings")
-    rows = await cursor.fetchall()
+    rows = await db.fetch_all("SELECT key, value FROM settings")
     return {r["key"]: r["value"] for r in rows}
 
 
@@ -54,7 +53,7 @@ async def update_settings(data: SettingsUpdate):
 
     for key, value in updates.items():
         await db.execute(
-            "INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)",
+            "INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value",
             (key, value),
         )
     await db.commit()

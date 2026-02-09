@@ -85,11 +85,11 @@ class PipelineService:
             params = []
 
         # Count first
-        cursor = await db.execute(
+        count_row = await db.fetch_one(
             f"SELECT COUNT(*) FROM pdfs WHERE {where} AND fiscal_year IS NOT NULL",
             params,
         )
-        count = (await cursor.fetchone())[0]
+        count = count_row[0]
 
         # Set to queued and reset attempt_count for retry mode
         if mode == "retry_failed_only":
@@ -127,16 +127,14 @@ class PipelineService:
             params = list(company_ids)
 
         query += " ORDER BY c.name, p.fiscal_year"
-        cursor = await db.execute(query, params)
-        rows = await cursor.fetchall()
+        rows = await db.fetch_all(query, params)
         return [dict(r) for r in rows]
 
     # ── Settings helpers ──────────────────────────────────────────────────────
 
     async def _get_setting(self, key: str, default: float = 0) -> float:
         db = await get_db()
-        cursor = await db.execute("SELECT value FROM settings WHERE key = ?", (key,))
-        row = await cursor.fetchone()
+        row = await db.fetch_one("SELECT value FROM settings WHERE key = ?", (key,))
         try:
             return float(row["value"]) if row else default
         except (ValueError, TypeError):
@@ -144,8 +142,7 @@ class PipelineService:
 
     async def _get_setting_str(self, key: str, default: str = "") -> str:
         db = await get_db()
-        cursor = await db.execute("SELECT value FROM settings WHERE key = ?", (key,))
-        row = await cursor.fetchone()
+        row = await db.fetch_one("SELECT value FROM settings WHERE key = ?", (key,))
         return row["value"] if row else default
 
     # ── Status helpers ────────────────────────────────────────────────────────
@@ -188,11 +185,11 @@ class PipelineService:
 
     async def _get_company_queued_count(self, company_id: str) -> int:
         db = await get_db()
-        cursor = await db.execute(
+        row = await db.fetch_one(
             "SELECT COUNT(*) FROM pdfs WHERE company_id = ? AND status IN ('queued','extracting','extracted','validating','passed','failed','manual_review')",
             (company_id,),
         )
-        return (await cursor.fetchone())[0]
+        return row[0]
 
     # ── Knowledge base ────────────────────────────────────────────────────────
 
@@ -235,13 +232,12 @@ class PipelineService:
     async def process_single_pdf(self, pdf_id: str) -> str:
         """Process one PDF through extraction → AI verification → validation."""
         db = await get_db()
-        cursor = await db.execute(
+        pdf_row = await db.fetch_one(
             """SELECT p.*, c.name AS company_name
                FROM pdfs p JOIN companies c ON p.company_id = c.id
                WHERE p.id = ?""",
             (pdf_id,),
         )
-        pdf_row = await cursor.fetchone()
         if pdf_row is None:
             return "failed"
 
@@ -419,12 +415,11 @@ class PipelineService:
     async def _get_current_extraction(self, pdf_id: str) -> dict:
         """Load the current extraction results from DB as the dict merge_results expects."""
         db = await get_db()
-        cursor = await db.execute(
+        rows = await db.fetch_all(
             "SELECT field_key, field_category, field_value, confidence_score, source_page "
             "FROM extracted_data WHERE pdf_id = ?",
             (pdf_id,),
         )
-        rows = await cursor.fetchall()
         fields = []
         for r in rows:
             fields.append({
@@ -468,10 +463,9 @@ class PipelineService:
 
         # Get current attempt count
         db = await get_db()
-        cursor = await db.execute(
+        row = await db.fetch_one(
             "SELECT attempt_count FROM pdfs WHERE id = ?", (pdf_id,),
         )
-        row = await cursor.fetchone()
         current_attempt = row["attempt_count"] if row else 0
 
         for attempt in range(current_attempt + 1, max_retries + 1):
@@ -820,14 +814,13 @@ class PipelineService:
         current_pdf = None
         if self.current_pdf_id and self.state == "running":
             db = await get_db()
-            cursor = await db.execute(
+            row = await db.fetch_one(
                 """SELECT p.id, p.fiscal_year, p.status, p.attempt_count,
                           c.name AS company_name
                    FROM pdfs p JOIN companies c ON p.company_id = c.id
                    WHERE p.id = ?""",
                 (self.current_pdf_id,),
             )
-            row = await cursor.fetchone()
             if row:
                 current_pdf = {
                     "pdf_id": row["id"],
@@ -869,16 +862,15 @@ class PipelineService:
         """Get recent processing log entries."""
         db = await get_db()
         if pdf_id:
-            cursor = await db.execute(
+            rows = await db.fetch_all(
                 "SELECT * FROM processing_log WHERE pdf_id = ? ORDER BY created_at DESC LIMIT ?",
                 (pdf_id, limit),
             )
         else:
-            cursor = await db.execute(
+            rows = await db.fetch_all(
                 "SELECT * FROM processing_log ORDER BY created_at DESC LIMIT ?",
                 (limit,),
             )
-        rows = await cursor.fetchall()
         return [dict(r) for r in rows]
 
 

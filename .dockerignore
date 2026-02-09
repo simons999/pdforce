@@ -1,0 +1,43 @@
+# Git
+.git
+.gitignore
+
+# Node modules (frontend installs fresh in Docker)
+frontend/node_modules
+frontend/dist
+
+# Python caches
+__pycache__
+*.pyc
+*.pyo
+.venv
+venv
+
+# Data directories (runtime only)
+backend/data
+*.db
+*.sqlite
+
+# Environment files (Railway injects env vars)
+.env
+.env.local
+.env.production
+backend/.env
+frontend/.env
+
+# IDE
+.vscode
+.idea
+*.swp
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Docker
+docker-compose.yml
+.dockerignore
+
+# Docs and prompts (not needed in production)
+*.md
+!README.md

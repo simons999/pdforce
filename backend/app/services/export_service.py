@@ -140,23 +140,23 @@ class ExportService:
         # Fetch companies
         if company_ids:
             placeholders = ",".join("?" for _ in company_ids)
-            rows = await db.execute(
+            rows = await db.fetch_all(
                 f"SELECT * FROM companies WHERE id IN ({placeholders})", company_ids
             )
         else:
-            rows = await db.execute("SELECT * FROM companies ORDER BY name")
-        companies_raw = [dict(r) for r in await rows.fetchall()]
+            rows = await db.fetch_all("SELECT * FROM companies ORDER BY name")
+        companies_raw = [dict(r) for r in rows]
 
         # Fetch PDFs with exportable status
         exportable = ("passed", "manual_review")
         companies_out: list[dict] = []
 
         for comp in companies_raw:
-            pdf_rows = await db.execute(
+            pdf_rows = await db.fetch_all(
                 "SELECT * FROM pdfs WHERE company_id = ? AND status IN (?, ?) ORDER BY fiscal_year",
                 (comp["id"], *exportable),
             )
-            pdfs = [dict(r) for r in await pdf_rows.fetchall()]
+            pdfs = [dict(r) for r in pdf_rows]
             if not pdfs:
                 continue  # skip companies with no exportable data
 
@@ -167,10 +167,10 @@ class ExportService:
                     continue
 
                 # Extracted data
-                ed_rows = await db.execute(
+                ed_rows = await db.fetch_all(
                     "SELECT * FROM extracted_data WHERE pdf_id = ?", (pdf["id"],)
                 )
-                ed = [dict(r) for r in await ed_rows.fetchall()]
+                ed = [dict(r) for r in ed_rows]
 
                 is_data: dict[str, dict] = {}
                 bs_data: dict[str, dict] = {}
@@ -185,10 +185,10 @@ class ExportService:
                         bs_data[row["field_key"]] = entry
 
                 # Validation results
-                vr_rows = await db.execute(
+                vr_rows = await db.fetch_all(
                     "SELECT * FROM validation_results WHERE pdf_id = ?", (pdf["id"],)
                 )
-                vr = [dict(r) for r in await vr_rows.fetchall()]
+                vr = [dict(r) for r in vr_rows]
 
                 # Quality score — count critical failures
                 critical_fails = sum(
@@ -1614,11 +1614,10 @@ class ExportService:
     async def create_zip(self, export_id: str) -> Path:
         """Create a ZIP file containing all files for an export."""
         db = await get_db()
-        rows = await db.execute(
+        files = await db.fetch_all(
             "SELECT filename, file_path FROM export_files WHERE export_id = ?",
             (export_id,),
         )
-        files = await rows.fetchall()
         if not files:
             raise FileNotFoundError(f"No files found for export {export_id}")
 
@@ -1634,10 +1633,10 @@ class ExportService:
     async def delete_export(self, export_id: str) -> bool:
         """Delete an export and its files from disk and DB."""
         db = await get_db()
-        cursor = await db.execute(
+        row = await db.fetch_one(
             "SELECT id FROM exports WHERE id = ?", (export_id,)
         )
-        if not await cursor.fetchone():
+        if not row:
             return False
 
         # Remove directory

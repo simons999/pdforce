@@ -92,10 +92,10 @@ async def get_validation_summary():
     db = await get_db()
 
     # Count PDFs by status
-    cursor = await db.execute(
+    rows = await db.fetch_all(
         "SELECT status, COUNT(*) as cnt FROM pdfs GROUP BY status"
     )
-    status_counts = {r["status"]: r["cnt"] for r in await cursor.fetchall()}
+    status_counts = {r["status"]: r["cnt"] for r in rows}
 
     passed = status_counts.get("passed", 0)
     failed = status_counts.get("failed", 0)
@@ -108,7 +108,7 @@ async def get_validation_summary():
 
     # Average quality score: compute from validation results
     # We approximate from check pass rates on processed PDFs
-    cursor = await db.execute(
+    rows = await db.fetch_all(
         """SELECT pdf_id,
                   SUM(CASE WHEN passed THEN 1 ELSE 0 END) as pass_count,
                   COUNT(*) as total_checks
@@ -116,23 +116,23 @@ async def get_validation_summary():
            GROUP BY pdf_id"""
     )
     pdf_scores = []
-    for r in await cursor.fetchall():
+    for r in rows:
         if r["total_checks"] > 0:
             pdf_scores.append(round(r["pass_count"] / r["total_checks"] * 100))
     avg_quality = round(sum(pdf_scores) / len(pdf_scores), 1) if pdf_scores else 0.0
 
     # Most common failures
-    cursor = await db.execute(
+    rows = await db.fetch_all(
         """SELECT check_name, COUNT(*) as cnt
            FROM validation_results
-           WHERE passed = 0
+           WHERE NOT passed
            GROUP BY check_name
            ORDER BY cnt DESC
            LIMIT 10"""
     )
     most_common = [
         {"check": r["check_name"], "count": r["cnt"]}
-        for r in await cursor.fetchall()
+        for r in rows
     ]
 
     return {
@@ -150,10 +150,9 @@ async def get_validation_summary():
 async def get_pipeline_history():
     """Get the last 20 pipeline runs, newest first."""
     db = await get_db()
-    cursor = await db.execute(
+    rows = await db.fetch_all(
         "SELECT * FROM pipeline_runs ORDER BY started_at DESC LIMIT 20"
     )
-    rows = await cursor.fetchall()
     return [dict(r) for r in rows]
 
 
@@ -161,7 +160,7 @@ async def get_pipeline_history():
 async def get_lowest_confidence(limit: int = Query(10, ge=1, le=100)):
     """Get extracted fields with the lowest confidence scores across passed PDFs."""
     db = await get_db()
-    cursor = await db.execute(
+    rows = await db.fetch_all(
         """SELECT ed.field_key, ed.field_category, ed.field_value, ed.confidence_score,
                   ed.source_page, ed.fiscal_year,
                   c.name AS company_name, c.id AS company_id
@@ -173,7 +172,6 @@ async def get_lowest_confidence(limit: int = Query(10, ge=1, le=100)):
            LIMIT ?""",
         (limit,),
     )
-    rows = await cursor.fetchall()
     return {
         "items": [
             {
@@ -195,7 +193,7 @@ async def get_lowest_confidence(limit: int = Query(10, ge=1, le=100)):
 async def get_sector_breakdown():
     """Get pass/fail/review counts grouped by sector."""
     db = await get_db()
-    cursor = await db.execute(
+    rows = await db.fetch_all(
         """SELECT c.sector,
                   COUNT(*) AS total,
                   SUM(CASE WHEN p.status = 'passed' THEN 1 ELSE 0 END) AS passed,
@@ -207,11 +205,10 @@ async def get_sector_breakdown():
            GROUP BY c.sector
            ORDER BY c.sector"""
     )
-    rows = await cursor.fetchall()
 
     # Get sector labels from the sectors table
-    label_cursor = await db.execute("SELECT slug, name FROM sectors")
-    label_map = {r["slug"]: r["name"] for r in await label_cursor.fetchall()}
+    label_rows = await db.fetch_all("SELECT slug, name FROM sectors")
+    label_map = {r["slug"]: r["name"] for r in label_rows}
 
     return {
         "sectors": [

@@ -3,8 +3,6 @@ import io
 import uuid
 from datetime import datetime, timezone
 
-import aiosqlite
-
 from app.core.database import get_db
 from app.models.schemas import CompanyCreate, CompanyUpdate, CompanyResponse, BulkImportSummary
 from app.services.file_service import ensure_company_dirs, remove_company_dirs
@@ -19,27 +17,27 @@ def _now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
-async def _enrich_company(row: aiosqlite.Row) -> CompanyResponse:
+async def _enrich_company(row) -> CompanyResponse:
     """Add pdf_count, years_covered, and extraction_status to a company row."""
     db = await get_db()
     company_id = row["id"]
 
-    cursor = await db.execute(
+    count_row = await db.fetch_one(
         "SELECT COUNT(*) FROM pdfs WHERE company_id = ?", (company_id,)
     )
-    pdf_count = (await cursor.fetchone())[0]
+    pdf_count = count_row[0]
 
-    cursor = await db.execute(
+    year_rows = await db.fetch_all(
         "SELECT DISTINCT fiscal_year FROM pdfs WHERE company_id = ? AND fiscal_year IS NOT NULL ORDER BY fiscal_year",
         (company_id,),
     )
-    years_covered = [r[0] for r in await cursor.fetchall()]
+    years_covered = [r[0] for r in year_rows]
 
-    cursor = await db.execute(
+    status_rows = await db.fetch_all(
         "SELECT status, COUNT(*) as cnt FROM pdfs WHERE company_id = ? GROUP BY status",
         (company_id,),
     )
-    extraction_status = {r["status"]: r["cnt"] for r in await cursor.fetchall()}
+    extraction_status = {r["status"]: r["cnt"] for r in status_rows}
 
     return CompanyResponse(
         id=row["id"],
@@ -59,6 +57,8 @@ async def list_companies(
     sector: str | None = None, search: str | None = None
 ) -> list[CompanyResponse]:
     """Return all companies, optionally filtered by sector and/or name search."""
+    from app.core.config import IS_POSTGRES
+
     db = await get_db()
     query = "SELECT * FROM companies WHERE 1=1"
     params: list[str] = []
@@ -67,20 +67,21 @@ async def list_companies(
         query += " AND sector = ?"
         params.append(sector)
     if search:
-        query += " AND name LIKE ?"
+        if IS_POSTGRES:
+            query += " AND name ILIKE ?"
+        else:
+            query += " AND name LIKE ?"
         params.append(f"%{search}%")
 
     query += " ORDER BY name"
-    cursor = await db.execute(query, params)
-    rows = await cursor.fetchall()
+    rows = await db.fetch_all(query, params)
     return [await _enrich_company(r) for r in rows]
 
 
 async def get_company(company_id: str) -> CompanyResponse | None:
     """Get a single company by ID."""
     db = await get_db()
-    cursor = await db.execute("SELECT * FROM companies WHERE id = ?", (company_id,))
-    row = await cursor.fetchone()
+    row = await db.fetch_one("SELECT * FROM companies WHERE id = ?", (company_id,))
     if row is None:
         return None
     return await _enrich_company(row)
@@ -116,8 +117,7 @@ async def update_company(company_id: str, data: CompanyUpdate) -> CompanyRespons
             raise ValueError(f"Invalid sector '{data.sector}' — must be one of {sorted(valid)}")
 
     db = await get_db()
-    cursor = await db.execute("SELECT * FROM companies WHERE id = ?", (company_id,))
-    existing = await cursor.fetchone()
+    existing = await db.fetch_one("SELECT * FROM companies WHERE id = ?", (company_id,))
     if existing is None:
         return None
 
@@ -144,8 +144,7 @@ async def update_company(company_id: str, data: CompanyUpdate) -> CompanyRespons
 async def delete_company(company_id: str) -> bool:
     """Delete a company and all associated data + folders. Returns True if found."""
     db = await get_db()
-    cursor = await db.execute("SELECT * FROM companies WHERE id = ?", (company_id,))
-    row = await cursor.fetchone()
+    row = await db.fetch_one("SELECT * FROM companies WHERE id = ?", (company_id,))
     if row is None:
         return False
 
@@ -188,10 +187,10 @@ async def bulk_import(csv_bytes: bytes) -> BulkImportSummary:
 
         # Check for duplicate org_number
         db = await get_db()
-        cursor = await db.execute(
+        existing = await db.fetch_one(
             "SELECT id FROM companies WHERE org_number = ?", (org_number,)
         )
-        if await cursor.fetchone():
+        if existing:
             skipped += 1
             continue
 

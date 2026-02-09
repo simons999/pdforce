@@ -11,8 +11,7 @@ def _new_id() -> str:
 async def list_sectors() -> list[SectorResponse]:
     """Return all sectors ordered by name."""
     db = await get_db()
-    cursor = await db.execute("SELECT * FROM sectors ORDER BY name")
-    rows = await cursor.fetchall()
+    rows = await db.fetch_all("SELECT * FROM sectors ORDER BY name")
     return [
         SectorResponse(
             id=r["id"],
@@ -35,8 +34,7 @@ async def create_sector(data: SectorCreate) -> SectorResponse:
     )
     await db.commit()
 
-    cursor = await db.execute("SELECT * FROM sectors WHERE id = ?", (sector_id,))
-    row = await cursor.fetchone()
+    row = await db.fetch_one("SELECT * FROM sectors WHERE id = ?", (sector_id,))
     return SectorResponse(
         id=row["id"],
         name=row["name"],
@@ -49,16 +47,15 @@ async def create_sector(data: SectorCreate) -> SectorResponse:
 async def delete_sector(sector_id: str) -> bool | str:
     """Delete a sector by id. Returns True on success, an error string if in use, or False if not found."""
     db = await get_db()
-    cursor = await db.execute("SELECT * FROM sectors WHERE id = ?", (sector_id,))
-    row = await cursor.fetchone()
+    row = await db.fetch_one("SELECT * FROM sectors WHERE id = ?", (sector_id,))
     if row is None:
         return False
 
     # Check if any companies use this sector slug
-    cursor = await db.execute(
+    count_row = await db.fetch_one(
         "SELECT COUNT(*) FROM companies WHERE sector = ?", (row["slug"],)
     )
-    count = (await cursor.fetchone())[0]
+    count = count_row[0]
     if count > 0:
         return f"Cannot delete sector '{row['name']}': {count} company(ies) still use it"
 
@@ -70,6 +67,5 @@ async def delete_sector(sector_id: str) -> bool | str:
 async def get_valid_slugs() -> set[str]:
     """Return set of all sector slugs for validation."""
     db = await get_db()
-    cursor = await db.execute("SELECT slug FROM sectors")
-    rows = await cursor.fetchall()
+    rows = await db.fetch_all("SELECT slug FROM sectors")
     return {r["slug"] for r in rows}

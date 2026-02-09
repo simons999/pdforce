@@ -98,8 +98,8 @@ class FundingAIService:
     async def _get_registered_companies(self) -> list[dict]:
         """Fetch all companies from the database."""
         db = await get_db()
-        cursor = await db.execute("SELECT id, name, org_number FROM companies ORDER BY name")
-        return [dict(r) for r in await cursor.fetchall()]
+        rows = await db.fetch_all("SELECT id, name, org_number FROM companies ORDER BY name")
+        return [dict(r) for r in rows]
 
     async def extract_from_text(
         self,

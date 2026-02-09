@@ -37,8 +37,7 @@ _REQUEST_TIMEOUT = 60.0
 async def _read_setting(key: str) -> str:
     """Read a single setting value from the database."""
     db = await get_db()
-    cursor = await db.execute("SELECT value FROM settings WHERE key = ?", (key,))
-    row = await cursor.fetchone()
+    row = await db.fetch_one("SELECT value FROM settings WHERE key = ?", (key,))
     return row["value"] if row else ""
 
 

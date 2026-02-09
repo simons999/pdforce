@@ -63,18 +63,16 @@ async def get_combined_export(export_id: str):
     """Get status and file list for a combined export."""
     db = await get_db()
 
-    cursor = await db.execute(
+    export_row = await db.fetch_one(
         "SELECT * FROM exports WHERE id = ? AND type = 'combined'", (export_id,)
     )
-    export_row = await cursor.fetchone()
     if not export_row:
         raise HTTPException(status_code=404, detail="Combined export not found")
 
-    cursor = await db.execute(
+    files = [dict(r) for r in await db.fetch_all(
         "SELECT filename, format, size_bytes FROM export_files WHERE export_id = ?",
         (export_id,),
-    )
-    files = [dict(r) for r in await cursor.fetchall()]
+    )]
 
     return {
         "export_id": export_row["id"],
@@ -93,11 +91,10 @@ async def get_combined_export(export_id: str):
 async def download_combined_file(export_id: str, filename: str):
     """Download a specific file from a combined export."""
     db = await get_db()
-    cursor = await db.execute(
+    row = await db.fetch_one(
         "SELECT file_path FROM export_files WHERE export_id = ? AND filename = ?",
         (export_id, filename),
     )
-    row = await cursor.fetchone()
     if not row:
         raise HTTPException(status_code=404, detail="File not found")
 

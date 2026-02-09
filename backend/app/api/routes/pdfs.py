@@ -35,8 +35,7 @@ def _load_knowledge_base() -> dict:
 async def _get_pdf_row(pdf_id: str):
     """Fetch a PDF row or raise 404."""
     db = await get_db()
-    cursor = await db.execute("SELECT * FROM pdfs WHERE id = ?", (pdf_id,))
-    row = await cursor.fetchone()
+    row = await db.fetch_one("SELECT * FROM pdfs WHERE id = ?", (pdf_id,))
     if row is None:
         raise HTTPException(status_code=404, detail="PDF not found")
     return row
@@ -113,10 +112,9 @@ async def verify_extraction(pdf_id: str):
 
     # Get company name for context
     db = await get_db()
-    cursor = await db.execute(
+    company_row = await db.fetch_one(
         "SELECT name FROM companies WHERE id = ?", (pdf_row["company_id"],)
     )
-    company_row = await cursor.fetchone()
     company_name = company_row["name"] if company_row else "Unknown"
 
     # Run rule-based extraction
@@ -159,10 +157,9 @@ async def extract_and_verify(pdf_id: str):
 
     # Get company name
     db = await get_db()
-    cursor = await db.execute(
+    company_row = await db.fetch_one(
         "SELECT name FROM companies WHERE id = ?", (company_id,)
     )
-    company_row = await cursor.fetchone()
     company_name = company_row["name"] if company_row else "Unknown"
 
     # 1. Rule-based extraction
@@ -214,17 +211,15 @@ async def get_pdf_extracted_data(pdf_id: str):
     pdf_row = await _get_pdf_row(pdf_id)
     db = await get_db()
 
-    cursor = await db.execute(
+    extracted_rows = [dict(r) for r in await db.fetch_all(
         "SELECT * FROM extracted_data WHERE pdf_id = ? ORDER BY field_category, field_key",
         (pdf_id,),
-    )
-    extracted_rows = [dict(r) for r in await cursor.fetchall()]
+    )]
 
-    cursor = await db.execute(
+    validation_rows = [dict(r) for r in await db.fetch_all(
         "SELECT * FROM validation_results WHERE pdf_id = ? ORDER BY created_at",
         (pdf_id,),
-    )
-    validation_rows = [dict(r) for r in await cursor.fetchall()]
+    )]
 
     return {
         "pdf_id": pdf_id,

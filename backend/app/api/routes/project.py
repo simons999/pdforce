@@ -13,8 +13,7 @@ router = APIRouter()
 async def create_or_update_project(data: ProjectCreate):
     """Create a project, or update the existing one (only one project is supported)."""
     db = await get_db()
-    cursor = await db.execute("SELECT * FROM project LIMIT 1")
-    existing = await cursor.fetchone()
+    existing = await db.fetch_one("SELECT * FROM project LIMIT 1")
     now = datetime.now(timezone.utc).isoformat()
 
     if existing:
@@ -39,8 +38,7 @@ async def create_or_update_project(data: ProjectCreate):
 async def get_project():
     """Get the current project with aggregate stats."""
     db = await get_db()
-    cursor = await db.execute("SELECT * FROM project LIMIT 1")
-    row = await cursor.fetchone()
+    row = await db.fetch_one("SELECT * FROM project LIMIT 1")
     if row is None:
         raise HTTPException(status_code=404, detail="No project created yet")
     return await _get_project_response(row["id"])
@@ -48,12 +46,11 @@ async def get_project():
 
 async def _get_project_response(project_id: str) -> ProjectResponse:
     db = await get_db()
-    cursor = await db.execute("SELECT * FROM project WHERE id = ?", (project_id,))
-    row = await cursor.fetchone()
+    row = await db.fetch_one("SELECT * FROM project WHERE id = ?", (project_id,))
 
-    total_companies = (await (await db.execute("SELECT COUNT(*) FROM companies")).fetchone())[0]
-    total_pdfs = (await (await db.execute("SELECT COUNT(*) FROM pdfs")).fetchone())[0]
-    total_extracted = (await (await db.execute("SELECT COUNT(DISTINCT pdf_id) FROM extracted_data")).fetchone())[0]
+    total_companies = (await db.fetch_one("SELECT COUNT(*) FROM companies"))[0]
+    total_pdfs = (await db.fetch_one("SELECT COUNT(*) FROM pdfs"))[0]
+    total_extracted = (await db.fetch_one("SELECT COUNT(DISTINCT pdf_id) FROM extracted_data"))[0]
 
     return ProjectResponse(
         id=row["id"],

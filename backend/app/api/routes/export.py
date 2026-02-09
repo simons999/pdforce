@@ -47,11 +47,11 @@ async def get_export_history():
     from app.core.database import get_db
 
     db = await get_db()
-    rows = await db.execute(
+    rows = await db.fetch_all(
         "SELECT id, status, formats, company_count, file_count, total_size_bytes, created_at "
         "FROM exports ORDER BY created_at DESC"
     )
-    return [dict(r) for r in await rows.fetchall()]
+    return [dict(r) for r in rows]
 
 
 @router.get("/export/{export_id}")
@@ -60,12 +60,11 @@ async def get_export(export_id: str):
     from app.core.database import get_db
 
     db = await get_db()
-    cursor = await db.execute("SELECT * FROM exports WHERE id = ?", (export_id,))
-    export_row = await cursor.fetchone()
+    export_row = await db.fetch_one("SELECT * FROM exports WHERE id = ?", (export_id,))
     if not export_row:
         raise HTTPException(status_code=404, detail="Export not found")
 
-    file_rows = await db.execute(
+    file_rows = await db.fetch_all(
         "SELECT filename, format, size_bytes, file_path FROM export_files WHERE export_id = ?",
         (export_id,),
     )
@@ -76,7 +75,7 @@ async def get_export(export_id: str):
             "size_bytes": r["size_bytes"],
             "path": r["file_path"],
         }
-        for r in await file_rows.fetchall()
+        for r in file_rows
     ]
 
     return {
@@ -96,11 +95,10 @@ async def download_export_file(export_id: str, filename: str):
     from app.core.database import get_db
 
     db = await get_db()
-    cursor = await db.execute(
+    row = await db.fetch_one(
         "SELECT file_path FROM export_files WHERE export_id = ? AND filename = ?",
         (export_id, filename),
     )
-    row = await cursor.fetchone()
     if not row:
         raise HTTPException(status_code=404, detail="File not found")
 
@@ -133,8 +131,8 @@ async def download_all(export_id: str):
     from app.core.database import get_db
 
     db = await get_db()
-    cursor = await db.execute("SELECT id FROM exports WHERE id = ?", (export_id,))
-    if not await cursor.fetchone():
+    row = await db.fetch_one("SELECT id FROM exports WHERE id = ?", (export_id,))
+    if not row:
         raise HTTPException(status_code=404, detail="Export not found")
 
     try:

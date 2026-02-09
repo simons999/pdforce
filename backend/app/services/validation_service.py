@@ -49,11 +49,10 @@ class ValidationService:
         db = await get_db()
 
         # Load extracted data
-        cursor = await db.execute(
+        rows = await db.fetch_all(
             "SELECT field_key, field_value, confidence_score FROM extracted_data WHERE pdf_id = ?",
             (pdf_id,),
         )
-        rows = await cursor.fetchall()
         fields: dict[str, float | None] = {}
         field_rows: list[dict] = []
         for r in rows:
@@ -469,7 +468,7 @@ class ValidationService:
         db = await get_db()
 
         # Find previous year's data from a passed PDF
-        cursor = await db.execute(
+        prev_rows = await db.fetch_all(
             """SELECT ed.field_key, ed.field_value
                FROM extracted_data ed
                JOIN pdfs p ON ed.pdf_id = p.id
@@ -477,7 +476,6 @@ class ValidationService:
                LIMIT 100""",
             (company_id, fiscal_year - 1),
         )
-        prev_rows = await cursor.fetchall()
 
         if not prev_rows:
             return {
@@ -630,8 +628,7 @@ class ValidationService:
 
         # Get confidence threshold from settings
         db = await get_db()
-        cursor = await db.execute("SELECT value FROM settings WHERE key = 'confidence_threshold'")
-        row = await cursor.fetchone()
+        row = await db.fetch_one("SELECT value FROM settings WHERE key = 'confidence_threshold'")
         threshold = int(row["value"]) if row else 70
 
         confidences = [f["confidence"] for f in field_rows if f["confidence"] is not None]

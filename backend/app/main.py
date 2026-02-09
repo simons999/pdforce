@@ -57,10 +57,20 @@ app.include_router(assistant.router, prefix="/api/v1", tags=["assistant"])
 
 
 # Serve frontend static files (single-service deployment)
-FRONTEND_DIST = Path(__file__).parent.parent.parent / "frontend" / "dist"
+# In Docker: backend/ is /app, frontend build is copied to /app/frontend_dist
+# In local dev: frontend/dist sits next to backend/ in the repo root
+FRONTEND_DIST = Path(__file__).parent.parent / "frontend_dist"
+if not FRONTEND_DIST.exists():
+    FRONTEND_DIST = Path(__file__).parent.parent.parent / "frontend" / "dist"
 
 if FRONTEND_DIST.exists():
-    app.mount("/assets", StaticFiles(directory=FRONTEND_DIST / "assets"), name="static")
+    app.mount("/assets", StaticFiles(directory=FRONTEND_DIST / "assets"), name="frontend-assets")
+
+    @app.get("/favicon.ico")
+    async def favicon():
+        favicon_path = FRONTEND_DIST / "favicon.ico"
+        if favicon_path.exists():
+            return FileResponse(favicon_path)
 
     @app.get("/{full_path:path}")
     async def serve_frontend(full_path: str):

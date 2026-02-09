@@ -222,21 +222,19 @@ class CombinedExportService:
     async def _get_all_funding_rounds(self) -> list[dict]:
         """Get all funding rounds from the database."""
         db = await get_db()
-        cursor = await db.execute(
+        return [dict(r) for r in await db.fetch_all(
             "SELECT f.*, c.name AS company_name, c.org_number, c.sector "
             "FROM funding_rounds f "
             "JOIN companies c ON f.company_id = c.id "
             "ORDER BY f.company_id, f.date"
-        )
-        return [dict(r) for r in await cursor.fetchall()]
+        )]
 
     async def _get_censoring_date(self) -> str:
         """Get the date of the most recent funding round in the dataset."""
         db = await get_db()
-        cursor = await db.execute(
+        row = await db.fetch_one(
             "SELECT MAX(date) AS max_date FROM funding_rounds"
         )
-        row = await cursor.fetchone()
         if row and row["max_date"]:
             return row["max_date"]
         # Fallback: today
@@ -435,71 +433,66 @@ class CombinedExportService:
         # Total companies
         if company_ids:
             ph = ",".join("?" for _ in company_ids)
-            cursor = await db.execute(
+            total_companies = (await db.fetch_one(
                 f"SELECT COUNT(*) FROM companies WHERE id IN ({ph})", company_ids
-            )
+            ))[0]
         else:
-            cursor = await db.execute("SELECT COUNT(*) FROM companies")
-        total_companies = (await cursor.fetchone())[0]
+            total_companies = (await db.fetch_one("SELECT COUNT(*) FROM companies"))[0]
 
         # Companies with financial data (passed/manual_review PDFs)
         if company_ids:
-            cursor = await db.execute(
+            companies_with_financial = (await db.fetch_one(
                 f"SELECT COUNT(DISTINCT company_id) FROM pdfs "
                 f"WHERE status IN ('passed', 'manual_review') AND company_id IN ({ph})",
                 company_ids,
-            )
+            ))[0]
         else:
-            cursor = await db.execute(
+            companies_with_financial = (await db.fetch_one(
                 "SELECT COUNT(DISTINCT company_id) FROM pdfs "
                 "WHERE status IN ('passed', 'manual_review')"
-            )
-        companies_with_financial = (await cursor.fetchone())[0]
+            ))[0]
 
         # Companies with funding data
         if company_ids:
-            cursor = await db.execute(
+            companies_with_funding = (await db.fetch_one(
                 f"SELECT COUNT(DISTINCT company_id) FROM funding_rounds "
                 f"WHERE company_id IN ({ph})",
                 company_ids,
-            )
+            ))[0]
         else:
-            cursor = await db.execute(
+            companies_with_funding = (await db.fetch_one(
                 "SELECT COUNT(DISTINCT company_id) FROM funding_rounds"
-            )
-        companies_with_funding = (await cursor.fetchone())[0]
+            ))[0]
 
         # Companies with both
         if company_ids:
-            cursor = await db.execute(
+            companies_with_both = (await db.fetch_one(
                 f"SELECT COUNT(DISTINCT p.company_id) FROM pdfs p "
                 f"JOIN funding_rounds f ON p.company_id = f.company_id "
                 f"WHERE p.status IN ('passed', 'manual_review') "
                 f"AND p.company_id IN ({ph})",
                 company_ids,
-            )
+            ))[0]
         else:
-            cursor = await db.execute(
+            companies_with_both = (await db.fetch_one(
                 "SELECT COUNT(DISTINCT p.company_id) FROM pdfs p "
                 "JOIN funding_rounds f ON p.company_id = f.company_id "
                 "WHERE p.status IN ('passed', 'manual_review')"
-            )
-        companies_with_both = (await cursor.fetchone())[0]
+            ))[0]
 
         # Mergeable company-years (exportable PDFs)
         if company_ids:
-            cursor = await db.execute(
+            mergeable_company_years = (await db.fetch_one(
                 f"SELECT COUNT(*) FROM pdfs "
                 f"WHERE status IN ('passed', 'manual_review') AND fiscal_year IS NOT NULL "
                 f"AND company_id IN ({ph})",
                 company_ids,
-            )
+            ))[0]
         else:
-            cursor = await db.execute(
+            mergeable_company_years = (await db.fetch_one(
                 "SELECT COUNT(*) FROM pdfs "
                 "WHERE status IN ('passed', 'manual_review') AND fiscal_year IS NOT NULL"
-            )
-        mergeable_company_years = (await cursor.fetchone())[0]
+            ))[0]
 
         # To calculate events/censored we need the full build, but we can estimate
         # from funding rounds that occur after fiscal year ends
@@ -508,18 +501,17 @@ class CombinedExportService:
 
         # Count company-years that have a subsequent funding round
         if company_ids:
-            cursor = await db.execute(
+            pdf_rows = await db.fetch_all(
                 f"SELECT p.company_id, p.fiscal_year FROM pdfs p "
                 f"WHERE p.status IN ('passed', 'manual_review') AND p.fiscal_year IS NOT NULL "
                 f"AND p.company_id IN ({ph})",
                 company_ids,
             )
         else:
-            cursor = await db.execute(
+            pdf_rows = await db.fetch_all(
                 "SELECT p.company_id, p.fiscal_year FROM pdfs p "
                 "WHERE p.status IN ('passed', 'manual_review') AND p.fiscal_year IS NOT NULL"
             )
-        pdf_rows = await cursor.fetchall()
 
         events = 0
         censored = 0
@@ -531,11 +523,11 @@ class CombinedExportService:
                 excluded += 1
                 continue
             # Check if there's a round after this fiscal year end
-            cursor2 = await db.execute(
+            row2 = await db.fetch_one(
                 "SELECT id FROM funding_rounds WHERE company_id = ? AND date > ? LIMIT 1",
                 (pr["company_id"], fy_end.isoformat()),
             )
-            if await cursor2.fetchone():
+            if row2:
                 events += 1
             else:
                 censored += 1
@@ -1109,11 +1101,10 @@ summary(cox_model)
     async def create_zip(self, export_id: str) -> Path:
         """Create a ZIP of all files for a combined export."""
         db = await get_db()
-        rows = await db.execute(
+        files = await db.fetch_all(
             "SELECT filename, file_path FROM export_files WHERE export_id = ?",
             (export_id,),
         )
-        files = await rows.fetchall()
         if not files:
             raise FileNotFoundError(f"No files found for export {export_id}")
 
@@ -1126,10 +1117,10 @@ summary(cox_model)
     async def delete_export(self, export_id: str) -> bool:
         """Delete a combined export and its files."""
         db = await get_db()
-        cursor = await db.execute(
+        row = await db.fetch_one(
             "SELECT id FROM exports WHERE id = ?", (export_id,)
         )
-        if not await cursor.fetchone():
+        if not row:
             return False
 
         export_dir = EXPORT_DIR / export_id

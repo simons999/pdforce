@@ -293,14 +293,12 @@ class AssistantService:
 
     async def _get_project_summary(self) -> dict:
         db = await get_db()
-        cur = await db.execute("SELECT COUNT(*) as count FROM companies")
-        row = await cur.fetchone()
+        row = await db.fetch_one("SELECT COUNT(*) as count FROM companies")
         total_companies = row["count"] if row else 0
 
-        cur = await db.execute(
+        rows = await db.fetch_all(
             "SELECT status, COUNT(*) as count FROM pdfs GROUP BY status"
         )
-        rows = await cur.fetchall()
         pdfs_by_status = {r["status"]: r["count"] for r in rows}
 
         return {
@@ -310,17 +308,17 @@ class AssistantService:
 
     async def _get_company_overview(self) -> list[dict]:
         db = await get_db()
-        cur = await db.execute("""
+        rows = await db.fetch_all("""
             SELECT c.id, c.name, c.org_number, c.sector,
                    COUNT(p.id) as pdf_count,
                    SUM(CASE WHEN p.status = 'passed' THEN 1 ELSE 0 END) as passed_count,
                    SUM(CASE WHEN p.status = 'failed' THEN 1 ELSE 0 END) as failed_count
             FROM companies c
             LEFT JOIN pdfs p ON c.id = p.company_id
-            GROUP BY c.id
+            GROUP BY c.id, c.name, c.org_number, c.sector
             ORDER BY c.sector, c.name
         """)
-        return [dict(r) for r in await cur.fetchall()]
+        return [dict(r) for r in rows]
 
     async def _get_pipeline_status(self) -> dict:
         from app.services.pipeline_service import pipeline_service
@@ -329,18 +327,18 @@ class AssistantService:
 
     async def _get_validation_summary(self) -> list[dict]:
         db = await get_db()
-        cur = await db.execute("""
+        rows = await db.fetch_all("""
             SELECT vr.check_name,
                    SUM(CASE WHEN vr.passed THEN 1 ELSE 0 END) as pass_count,
                    SUM(CASE WHEN NOT vr.passed THEN 1 ELSE 0 END) as fail_count
             FROM validation_results vr
             GROUP BY vr.check_name
         """)
-        return [dict(r) for r in await cur.fetchall()]
+        return [dict(r) for r in rows]
 
     async def _get_recent_errors(self, limit: int = 10) -> list[dict]:
         db = await get_db()
-        cur = await db.execute(
+        rows = await db.fetch_all(
             """
             SELECT pl.event_type, pl.message, pl.created_at,
                    c.name as company_name
@@ -354,16 +352,16 @@ class AssistantService:
             """,
             [limit],
         )
-        return [dict(r) for r in await cur.fetchall()]
+        return [dict(r) for r in rows]
 
     async def _detect_company_mention(self, message: str) -> dict | None:
         import re
 
         db = await get_db()
-        cur = await db.execute(
+        rows = await db.fetch_all(
             "SELECT id, name, org_number FROM companies"
         )
-        companies = [dict(r) for r in await cur.fetchall()]
+        companies = [dict(r) for r in rows]
         msg_lower = message.lower()
         for c in companies:
             name_lower = c["name"].lower()
@@ -383,13 +381,12 @@ class AssistantService:
 
     async def _get_company_detail(self, company_id: str) -> dict:
         db = await get_db()
-        cur = await db.execute(
+        row = await db.fetch_one(
             "SELECT * FROM companies WHERE id = ?", [company_id]
         )
-        row = await cur.fetchone()
         company = dict(row) if row else {}
 
-        cur = await db.execute(
+        extracted_rows = await db.fetch_all(
             """
             SELECT ed.fiscal_year, ed.field_category, ed.field_key,
                    ed.field_value, ed.confidence_score
@@ -400,13 +397,13 @@ class AssistantService:
             """,
             [company_id],
         )
-        extracted = [dict(r) for r in await cur.fetchall()]
+        extracted = [dict(r) for r in extracted_rows]
 
-        cur = await db.execute(
+        funding_rows = await db.fetch_all(
             "SELECT * FROM funding_rounds WHERE company_id = ? ORDER BY date",
             [company_id],
         )
-        funding = [dict(r) for r in await cur.fetchall()]
+        funding = [dict(r) for r in funding_rows]
 
         return {
             "company": company,
@@ -416,21 +413,21 @@ class AssistantService:
 
     async def _get_funding_overview(self) -> list[dict]:
         db = await get_db()
-        cur = await db.execute("""
+        rows = await db.fetch_all("""
             SELECT c.name, c.sector,
                    COUNT(fr.id) as round_count,
                    SUM(fr.amount_sek) as total_raised
             FROM companies c
             LEFT JOIN funding_rounds fr ON c.id = fr.company_id
-            GROUP BY c.id
-            HAVING round_count > 0
+            GROUP BY c.id, c.name, c.sector
+            HAVING COUNT(fr.id) > 0
             ORDER BY total_raised DESC
         """)
-        return [dict(r) for r in await cur.fetchall()]
+        return [dict(r) for r in rows]
 
     async def _get_quality_overview(self) -> list[dict]:
         db = await get_db()
-        cur = await db.execute("""
+        rows = await db.fetch_all("""
             SELECT c.name, c.id, c.sector,
                    p.fiscal_year, p.quality_score, p.status,
                    COUNT(ed.id) as field_count,
@@ -438,18 +435,17 @@ class AssistantService:
             FROM pdfs p
             JOIN companies c ON p.company_id = c.id
             LEFT JOIN extracted_data ed ON p.id = ed.pdf_id
-            GROUP BY p.id
+            GROUP BY p.id, c.name, c.id, c.sector, p.fiscal_year, p.quality_score, p.status
             ORDER BY p.quality_score ASC
             LIMIT 30
         """)
-        return [dict(r) for r in await cur.fetchall()]
+        return [dict(r) for r in rows]
 
     async def _get_export_readiness(self) -> dict:
         db = await get_db()
 
         async def _count(sql: str) -> int:
-            cur = await db.execute(sql)
-            row = await cur.fetchone()
+            row = await db.fetch_one(sql)
             return row[0] if row else 0
 
         passed = await _count(

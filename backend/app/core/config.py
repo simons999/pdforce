@@ -8,7 +8,10 @@ load_dotenv()
 BASE_DIR = Path(__file__).resolve().parent.parent.parent
 DATA_DIR = Path(os.getenv("DATA_DIR", "./data")).resolve()
 DATABASE_PATH = DATA_DIR / "extractor.db"
-DATABASE_URL = f"sqlite+aiosqlite:///{DATABASE_PATH}"
+
+# PostgreSQL connection (Railway auto-injects DATABASE_URL)
+DATABASE_URL = os.getenv("DATABASE_URL", "")
+IS_POSTGRES = DATABASE_URL.startswith(("postgresql://", "postgres://"))
 
 HOST = os.getenv("HOST", "0.0.0.0")
 PORT = int(os.getenv("PORT", "8000"))

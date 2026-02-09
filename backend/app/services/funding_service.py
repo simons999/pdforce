@@ -7,6 +7,7 @@ import statistics
 import uuid
 from datetime import datetime, date
 
+from app.core.config import IS_POSTGRES
 from app.core.database import get_db
 
 ROUND_TYPE_LABELS = {
@@ -117,8 +118,7 @@ class FundingService:
             query += " WHERE " + " AND ".join(clauses)
         query += " ORDER BY c.name, f.date"
 
-        cursor = await db.execute(query, params)
-        rows = [dict(r) for r in await cursor.fetchall()]
+        rows = [dict(r) for r in await db.fetch_all(query, params)]
 
         # Group by company to calculate days_since_previous
         by_company: dict[str, list[dict]] = {}
@@ -131,24 +131,23 @@ class FundingService:
 
     async def get_company_rounds(self, company_id: str) -> list[dict]:
         db = await get_db()
-        cursor = await db.execute(
+        rounds = [dict(r) for r in await db.fetch_all(
             "SELECT f.*, c.name AS company_name, c.org_number, c.sector "
             "FROM funding_rounds f "
             "JOIN companies c ON f.company_id = c.id "
             "WHERE f.company_id = ? ORDER BY f.date",
             (company_id,),
-        )
-        rounds = [dict(r) for r in await cursor.fetchall()]
+        )]
         return _add_calculated_fields(rounds)
 
     async def add_round(self, data: dict) -> dict:
         db = await get_db()
 
         # Validate company exists
-        cursor = await db.execute(
+        row = await db.fetch_one(
             "SELECT id FROM companies WHERE id = ?", (data["company_id"],)
         )
-        if not await cursor.fetchone():
+        if not row:
             raise ValueError(f"Company {data['company_id']} not found")
 
         round_id = f"fund_{uuid.uuid4().hex[:8]}"
@@ -187,10 +186,9 @@ class FundingService:
     async def update_round(self, round_id: str, data: dict) -> dict | None:
         db = await get_db()
 
-        cursor = await db.execute(
+        existing = await db.fetch_one(
             "SELECT * FROM funding_rounds WHERE id = ?", (round_id,)
         )
-        existing = await cursor.fetchone()
         if not existing:
             return None
 
@@ -227,11 +225,10 @@ class FundingService:
 
     async def delete_round(self, round_id: str) -> bool:
         db = await get_db()
-        cursor = await db.execute(
+        row = await db.fetch_one(
             "SELECT company_id, round_type, amount_sek FROM funding_rounds WHERE id = ?",
             (round_id,),
         )
-        row = await cursor.fetchone()
         if not row:
             return False
 
@@ -248,9 +245,9 @@ class FundingService:
         db = await get_db()
 
         # Build org_number → company_id lookup
-        cursor = await db.execute("SELECT id, org_number FROM companies")
+        rows = await db.fetch_all("SELECT id, org_number FROM companies")
         org_map: dict[str, str] = {}
-        for r in await cursor.fetchall():
+        for r in rows:
             org_map[_strip_org_number(r["org_number"])] = r["id"]
 
         # Parse CSV
@@ -311,11 +308,11 @@ class FundingService:
                 amount_sek = amount
 
             # Duplicate detection: same company + date + amount
-            cursor = await db.execute(
+            dup_row = await db.fetch_one(
                 "SELECT id FROM funding_rounds WHERE company_id = ? AND date = ? AND amount = ?",
                 (company_id, parsed_date, amount),
             )
-            if await cursor.fetchone():
+            if dup_row:
                 skipped_duplicate += 1
                 continue
 
@@ -362,11 +359,10 @@ class FundingService:
 
     async def get_company_funding_summary(self, company_id: str) -> dict:
         db = await get_db()
-        cursor = await db.execute(
+        rows = [dict(r) for r in await db.fetch_all(
             "SELECT * FROM funding_rounds WHERE company_id = ? ORDER BY date",
             (company_id,),
-        )
-        rows = [dict(r) for r in await cursor.fetchall()]
+        )]
 
         if not rows:
             return {
@@ -416,21 +412,18 @@ class FundingService:
         db = await get_db()
 
         # Companies with/without funding data
-        cursor = await db.execute(
+        companies_with = (await db.fetch_one(
             "SELECT COUNT(DISTINCT company_id) FROM funding_rounds"
-        )
-        companies_with = (await cursor.fetchone())[0]
+        ))[0]
 
-        cursor = await db.execute("SELECT COUNT(*) FROM companies")
-        total_companies = (await cursor.fetchone())[0]
+        total_companies = (await db.fetch_one("SELECT COUNT(*) FROM companies"))[0]
         companies_without = total_companies - companies_with
 
         # Total rounds
-        cursor = await db.execute("SELECT COUNT(*) FROM funding_rounds")
-        total_rounds = (await cursor.fetchone())[0]
+        total_rounds = (await db.fetch_one("SELECT COUNT(*) FROM funding_rounds"))[0]
 
         # By sector
-        cursor = await db.execute(
+        sector_summary_rows = await db.fetch_all(
             "SELECT c.sector, COUNT(DISTINCT f.company_id) AS companies, "
             "COUNT(f.id) AS rounds "
             "FROM funding_rounds f "
@@ -438,16 +431,15 @@ class FundingService:
             "GROUP BY c.sector"
         )
         by_sector: dict[str, dict] = {}
-        for r in await cursor.fetchall():
+        for r in sector_summary_rows:
             sector = r["sector"]
             # Calculate median days between rounds for this sector
-            cursor2 = await db.execute(
+            sector_rows = await db.fetch_all(
                 "SELECT f.company_id, f.date FROM funding_rounds f "
                 "JOIN companies c ON f.company_id = c.id "
                 "WHERE c.sector = ? ORDER BY f.company_id, f.date",
                 (sector,),
             )
-            sector_rows = await cursor2.fetchall()
             gaps = []
             prev_company = None
             prev_date = None
@@ -470,13 +462,20 @@ class FundingService:
             }
 
         # By round type
-        cursor = await db.execute(
-            "SELECT round_type, COUNT(*) AS cnt, "
-            "GROUP_CONCAT(amount_sek) AS amounts "
-            "FROM funding_rounds GROUP BY round_type ORDER BY cnt DESC"
-        )
+        if IS_POSTGRES:
+            agg_query = (
+                "SELECT round_type, COUNT(*) AS cnt, "
+                "STRING_AGG(amount_sek::text, ',') AS amounts "
+                "FROM funding_rounds GROUP BY round_type ORDER BY cnt DESC"
+            )
+        else:
+            agg_query = (
+                "SELECT round_type, COUNT(*) AS cnt, "
+                "GROUP_CONCAT(amount_sek) AS amounts "
+                "FROM funding_rounds GROUP BY round_type ORDER BY cnt DESC"
+            )
         by_round_type: dict[str, dict] = {}
-        for r in await cursor.fetchall():
+        for r in await db.fetch_all(agg_query):
             amounts = [float(a) for a in r["amounts"].split(",") if a]
             by_round_type[r["round_type"]] = {
                 "count": r["cnt"],

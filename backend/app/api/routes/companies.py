@@ -85,27 +85,24 @@ async def get_company_data(company_id: str):
     db = await get_db()
 
     # Get all PDFs for this company
-    cursor = await db.execute(
+    pdf_rows = await db.fetch_all(
         "SELECT id, fiscal_year, status FROM pdfs WHERE company_id = ? ORDER BY fiscal_year",
         (company_id,),
     )
-    pdf_rows = await cursor.fetchall()
 
     pdfs = []
     for pdf_row in pdf_rows:
         pid = pdf_row["id"]
 
-        cursor = await db.execute(
+        extracted = [dict(r) for r in await db.fetch_all(
             "SELECT * FROM extracted_data WHERE pdf_id = ? ORDER BY field_category, field_key",
             (pid,),
-        )
-        extracted = [dict(r) for r in await cursor.fetchall()]
+        )]
 
-        cursor = await db.execute(
+        validations = [dict(r) for r in await db.fetch_all(
             "SELECT * FROM validation_results WHERE pdf_id = ? ORDER BY created_at",
             (pid,),
-        )
-        validations = [dict(r) for r in await cursor.fetchall()]
+        )]
 
         pdfs.append({
             "pdf_id": pid,
@@ -127,11 +124,10 @@ async def get_company_data(company_id: str):
 async def _resolve_pdf_id(company_id: str, year: int) -> str | None:
     """Find the pdf_id for a company+year. Returns None if not found."""
     db = await get_db()
-    cursor = await db.execute(
+    row = await db.fetch_one(
         "SELECT id FROM pdfs WHERE company_id = ? AND fiscal_year = ? LIMIT 1",
         (company_id, year),
     )
-    row = await cursor.fetchone()
     return row["id"] if row else None
 
 
@@ -143,28 +139,25 @@ async def get_quality_matrix():
     db = await get_db()
 
     # All companies ordered by sector, then name
-    cursor = await db.execute(
+    companies_raw = [dict(r) for r in await db.fetch_all(
         "SELECT id, name, org_number, sector FROM companies ORDER BY sector, name"
-    )
-    companies_raw = [dict(r) for r in await cursor.fetchall()]
+    )]
 
     # All unique fiscal years
-    cursor = await db.execute(
+    all_years = [r["fiscal_year"] for r in await db.fetch_all(
         "SELECT DISTINCT fiscal_year FROM pdfs WHERE fiscal_year IS NOT NULL ORDER BY fiscal_year"
-    )
-    all_years = [r["fiscal_year"] for r in await cursor.fetchall()]
+    )]
 
     # Build per-company year data
     companies_out = []
     sector_groups: dict[str, list[str]] = {}
 
     for comp in companies_raw:
-        cursor = await db.execute(
+        pdf_rows = await db.fetch_all(
             "SELECT id, fiscal_year, status, quality_score FROM pdfs "
             "WHERE company_id = ? AND fiscal_year IS NOT NULL",
             (comp["id"],),
         )
-        pdf_rows = await cursor.fetchall()
 
         years: dict[str, dict | None] = {}
         for yr in all_years:
@@ -173,10 +166,9 @@ async def get_quality_matrix():
         for pr in pdf_rows:
             fy = pr["fiscal_year"]
             # Count extracted fields
-            cursor2 = await db.execute(
+            field_count = (await db.fetch_one(
                 "SELECT COUNT(*) FROM extracted_data WHERE pdf_id = ?", (pr["id"],)
-            )
-            field_count = (await cursor2.fetchone())[0]
+            ))[0]
             years[str(fy)] = {
                 "quality_score": pr["quality_score"] or 0,
                 "status": pr["status"],
@@ -214,19 +206,19 @@ async def update_field(company_id: str, year: int, body: FieldUpdateRequest):
         # No PDF for this year — create a virtual one
         pdf_id = f"manual_{company_id}_{year}"
         await db.execute(
-            "INSERT OR IGNORE INTO pdfs (id, company_id, filename, original_filename, "
-            "fiscal_year, file_path, status) VALUES (?, ?, ?, ?, ?, ?, 'manual_entry')",
+            "INSERT INTO pdfs (id, company_id, filename, original_filename, "
+            "fiscal_year, file_path, status) VALUES (?, ?, ?, ?, ?, ?, 'manual_entry') "
+            "ON CONFLICT (id) DO NOTHING",
             (pdf_id, company_id, f"manual-entry-{year}", f"manual-entry-{year}",
              year, ""),
         )
         await db.commit()
 
     # Check if field already exists
-    cursor = await db.execute(
+    existing = await db.fetch_one(
         "SELECT id, field_value FROM extracted_data WHERE pdf_id = ? AND field_key = ?",
         (pdf_id, body.field_key),
     )
-    existing = await cursor.fetchone()
 
     old_value = None
     if existing:
