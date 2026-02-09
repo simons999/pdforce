@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Eye, EyeOff, Loader2 } from 'lucide-react';
+import { Loader2, Terminal } from 'lucide-react';
 import { useAppStore } from '@/stores/useAppStore';
 import { api } from '@/lib/api';
 import { useToast } from '@/hooks/use-toast';
@@ -20,36 +20,28 @@ export default function SettingsPage() {
   const { settings, updateSettings } = useAppStore();
   const { toast } = useToast();
 
-  const [showToken, setShowToken] = useState(false);
-  const [localToken, setLocalToken] = useState(settings.claudeToken);
   const [localRetries, setLocalRetries] = useState(settings.maxRetries);
   const [localThreshold, setLocalThreshold] = useState(settings.confidenceThreshold);
   const [localAutoLearn, setLocalAutoLearn] = useState(settings.autoLearn);
   const [localModel, setLocalModel] = useState(settings.aiModel);
   const [testing, setTesting] = useState(false);
-  const [connectionStatus, setConnectionStatus] = useState<'connected' | 'not-configured' | null>(
-    settings.claudeToken ? 'connected' : 'not-configured'
-  );
+  const [connectionStatus, setConnectionStatus] = useState<'connected' | 'not-configured' | null>(null);
 
   const handleTestConnection = async () => {
     setTesting(true);
     try {
-      // Save the token to the backend first so the test can use it
-      if (localToken) {
-        await api.updateSettings({ oauth_token: localToken });
-      }
       const result = await api.testAIConnection();
       if (result.success) {
         setConnectionStatus('connected');
         toast({
-          title: 'AI connection successful',
-          description: `Connected via ${result.mode} using ${result.model}`,
+          title: 'AI connected',
+          description: `Claude CLI authenticated — using ${result.model}`,
         });
       } else {
         setConnectionStatus('not-configured');
         toast({
           title: 'AI connection failed',
-          description: result.error || 'Could not reach Claude API.',
+          description: result.error || 'Could not reach Claude CLI.',
           variant: 'destructive',
         });
       }
@@ -67,7 +59,6 @@ export default function SettingsPage() {
 
   const handleSave = async () => {
     updateSettings({
-      claudeToken: localToken,
       maxRetries: localRetries,
       confidenceThreshold: localThreshold,
       autoLearn: localAutoLearn,
@@ -76,7 +67,6 @@ export default function SettingsPage() {
 
     try {
       await api.updateSettings({
-        oauth_token: localToken,
         max_retries: localRetries,
         confidence_threshold: localThreshold,
         auto_learn: localAutoLearn,
@@ -91,52 +81,43 @@ export default function SettingsPage() {
 
   return (
     <div className="max-w-2xl space-y-6">
-      {/* AI Configuration */}
+      {/* AI Connection */}
       <Card>
         <CardHeader>
-          <CardTitle className="text-base">AI Configuration</CardTitle>
+          <CardTitle className="text-base">Claude AI</CardTitle>
         </CardHeader>
         <CardContent className="space-y-4">
-          <div className="space-y-2">
-            <Label htmlFor="claude-token">Claude OAuth Token</Label>
-            <div className="flex gap-2">
-              <div className="relative flex-1">
-                <Input
-                  id="claude-token"
-                  type={showToken ? 'text' : 'password'}
-                  value={localToken}
-                  onChange={(e) => setLocalToken(e.target.value)}
-                  placeholder="Enter your Claude OAuth token"
-                  className="pr-10"
-                />
-                <button
-                  type="button"
-                  onClick={() => setShowToken(!showToken)}
-                  className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground transition-colors"
-                >
-                  {showToken ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                </button>
+          <div className="space-y-3">
+            <p className="text-sm text-muted-foreground">
+              PDForce uses the <code className="font-mono bg-muted px-1 py-0.5 rounded text-xs">claude</code> CLI
+              from your local machine to power AI extraction. Make sure you're logged in:
+            </p>
+            <div className="bg-muted/50 border rounded-md p-3 font-mono text-xs space-y-1">
+              <div className="flex items-center gap-2 text-muted-foreground">
+                <Terminal className="w-3.5 h-3.5" />
+                <span>Terminal</span>
               </div>
+              <div>$ npm install -g @anthropic-ai/claude-code</div>
+              <div>$ claude <span className="text-muted-foreground"># login with your Max/Pro account</span></div>
+            </div>
+            <div className="flex items-center gap-3">
               <Button variant="outline" onClick={handleTestConnection} disabled={testing}>
                 {testing && <Loader2 className="w-4 h-4 mr-2 animate-spin" />}
-                Test Connection
+                Test AI Connection
               </Button>
+              {connectionStatus && (
+                <div className="flex items-center gap-1.5 text-xs">
+                  <div
+                    className={`w-2 h-2 rounded-full ${
+                      connectionStatus === 'connected' ? 'bg-success' : 'bg-warning'
+                    }`}
+                  />
+                  <span className={connectionStatus === 'connected' ? 'text-success' : 'text-warning'}>
+                    {connectionStatus === 'connected' ? 'Connected' : 'Not connected'}
+                  </span>
+                </div>
+              )}
             </div>
-            <p className="text-xs text-muted-foreground">
-              Generate this by running <code className="font-mono bg-muted px-1 py-0.5 rounded text-xs">claude oauth token</code> in your terminal.
-            </p>
-            {connectionStatus && (
-              <div className="flex items-center gap-1.5 text-xs">
-                <div
-                  className={`w-2 h-2 rounded-full ${
-                    connectionStatus === 'connected' ? 'bg-success' : 'bg-warning'
-                  }`}
-                />
-                <span className={connectionStatus === 'connected' ? 'text-success' : 'text-warning'}>
-                  {connectionStatus === 'connected' ? 'Connected' : 'Not configured'}
-                </span>
-              </div>
-            )}
           </div>
         </CardContent>
       </Card>
@@ -205,8 +186,8 @@ export default function SettingsPage() {
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
-                <SelectItem value="claude-sonnet-4-5">Claude Sonnet 4.5</SelectItem>
-                <SelectItem value="claude-opus-4-5">Claude Opus 4.5</SelectItem>
+                <SelectItem value="claude-sonnet-4-5-20250929">Claude Sonnet 4.5</SelectItem>
+                <SelectItem value="claude-opus-4-6">Claude Opus 4.6</SelectItem>
               </SelectContent>
             </Select>
           </div>

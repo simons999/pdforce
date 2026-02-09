@@ -1,20 +1,18 @@
 """
 Claude AI verification service for extraction results.
 
-Supports two modes:
-- "sdk": Anthropic Python SDK with OAuth token
-- "cli": Subprocess call to `claude` CLI as fallback
+Uses the locally-installed `claude` CLI which authenticates via the user's
+Claude Max/Pro subscription (OAuth). No API key required.
 """
 
 import asyncio
 import json
 import logging
+import os
 import re
+import shutil
 import subprocess
 import time
-
-import anthropic
-import httpx
 
 from app.core.ai_prompts import (
     EXTRACTION_SYSTEM_PROMPT,
@@ -28,14 +26,36 @@ logger = logging.getLogger(__name__)
 # Rate-limit backoff schedule (seconds) for 429 responses
 _BACKOFF_SCHEDULE = [5, 15, 30]
 
-# Maximum output tokens per AI request
-_MAX_OUTPUT_TOKENS = 4096
+# Request timeout in seconds (CLI can be slow)
+_CLI_TIMEOUT = 120
 
-# Request timeout in seconds
-_REQUEST_TIMEOUT = 60.0
 
-# Anthropic API endpoint
-_ANTHROPIC_API_URL = "https://api.anthropic.com/v1/messages"
+def _find_claude_binary() -> str:
+    """Find the claude CLI binary. Checks common install locations."""
+    # Check PATH first
+    found = shutil.which("claude")
+    if found:
+        return found
+
+    # Common macOS/Linux locations
+    candidates = [
+        "/opt/homebrew/bin/claude",
+        "/usr/local/bin/claude",
+        os.path.expanduser("~/.npm-global/bin/claude"),
+    ]
+    # Also check nvm node versions
+    nvm_dir = os.path.expanduser("~/.nvm/versions/node")
+    if os.path.isdir(nvm_dir):
+        for entry in os.listdir(nvm_dir):
+            candidates.append(os.path.join(nvm_dir, entry, "bin", "claude"))
+
+    for path in candidates:
+        if os.path.isfile(path) and os.access(path, os.X_OK):
+            return path
+
+    raise FileNotFoundError(
+        "Could not find 'claude' CLI. Install it with: npm install -g @anthropic-ai/claude-code"
+    )
 
 
 async def _read_setting(key: str) -> str:
@@ -104,131 +124,44 @@ def _parse_ai_response(response_text: str) -> dict:
 
 
 class AIService:
-    """Handles all Claude AI interactions for extraction verification."""
+    """Handles all Claude AI interactions using the claude CLI."""
 
-    async def _get_config(self) -> tuple[str, str, str, float]:
-        """Read AI config from settings. Returns (token, model, mode, delay)."""
-        token = await _read_setting("oauth_token")
+    def __init__(self) -> None:
+        self._claude_bin: str | None = None
+
+    def _get_claude(self) -> str:
+        """Return the path to the claude binary (cached after first lookup)."""
+        if self._claude_bin is None:
+            self._claude_bin = _find_claude_binary()
+        return self._claude_bin
+
+    async def _get_config(self) -> tuple[str, float]:
+        """Read AI config from settings. Returns (model, delay)."""
         model = await _read_setting("ai_model") or "claude-sonnet-4-5-20250929"
-        mode = await _read_setting("ai_mode") or "sdk"
         delay = float(await _read_setting("ai_delay_seconds") or "1")
-        return token, model, mode, delay
+        return model, delay
 
-    # ── SDK call ──────────────────────────────────────────────────────────────
-
-    async def _call_sdk(
-        self,
-        system_prompt: str,
-        user_prompt: str,
-        model: str,
-        token: str,
-    ) -> tuple[str, int | None, int | None]:
-        """
-        Call Claude via the Anthropic API.
-
-        Detects token type:
-        - OAuth/setup-token (sk-ant-oat*): direct HTTP with Bearer auth
-        - API key (sk-ant-api*): standard SDK with x-api-key
-
-        Returns (response_text, input_tokens, output_tokens).
-        Raises on auth or API errors.
-        """
-        is_oauth = token.startswith("sk-ant-oat")
-
-        if is_oauth:
-            return await self._call_oauth(system_prompt, user_prompt, model, token)
-
-        # Standard API key path — use SDK normally
-        client = anthropic.Anthropic(api_key=token)
-
-        def _sync_call():
-            return client.messages.create(
-                model=model,
-                max_tokens=_MAX_OUTPUT_TOKENS,
-                system=system_prompt,
-                messages=[{"role": "user", "content": user_prompt}],
-                timeout=_REQUEST_TIMEOUT,
-            )
-
-        response = await asyncio.to_thread(_sync_call)
-
-        text = response.content[0].text if response.content else ""
-        input_tokens = getattr(response.usage, "input_tokens", None)
-        output_tokens = getattr(response.usage, "output_tokens", None)
-        return text, input_tokens, output_tokens
-
-    async def _call_oauth(
-        self,
-        system_prompt: str,
-        user_prompt: str,
-        model: str,
-        token: str,
-    ) -> tuple[str, int | None, int | None]:
-        """
-        Call Claude API using an OAuth setup-token with Bearer authentication.
-
-        Makes a direct HTTP request to avoid SDK telemetry headers that may
-        cause Anthropic to reject OAuth tokens from non-Claude-Code clients.
-        """
-        headers = {
-            "Authorization": f"Bearer {token}",
-            "Content-Type": "application/json",
-            "anthropic-version": "2023-06-01",
-        }
-        payload = {
-            "model": model,
-            "max_tokens": _MAX_OUTPUT_TOKENS,
-            "system": system_prompt,
-            "messages": [{"role": "user", "content": user_prompt}],
-        }
-
-        async with httpx.AsyncClient(timeout=_REQUEST_TIMEOUT) as client:
-            resp = await client.post(_ANTHROPIC_API_URL, headers=headers, json=payload)
-
-        if resp.status_code == 401:
-            raise anthropic.AuthenticationError(
-                message=f"Error code: {resp.status_code} - {resp.text}",
-                response=resp,
-                body=resp.json() if resp.headers.get("content-type", "").startswith("application/json") else None,
-            )
-        if resp.status_code == 429:
-            raise anthropic.RateLimitError(
-                message=f"Error code: {resp.status_code} - {resp.text}",
-                response=resp,
-                body=resp.json() if resp.headers.get("content-type", "").startswith("application/json") else None,
-            )
-        if resp.status_code >= 400:
-            raise anthropic.APIError(
-                message=f"Error code: {resp.status_code} - {resp.text}",
-                request=resp.request,
-                body=resp.json() if resp.headers.get("content-type", "").startswith("application/json") else None,
-            )
-
-        data = resp.json()
-        text = data["content"][0]["text"] if data.get("content") else ""
-        input_tokens = data.get("usage", {}).get("input_tokens")
-        output_tokens = data.get("usage", {}).get("output_tokens")
-        return text, input_tokens, output_tokens
-
-    # ── CLI fallback ──────────────────────────────────────────────────────────
+    # ── CLI call ──────────────────────────────────────────────────────────────
 
     async def _call_cli(
         self,
         system_prompt: str,
         user_prompt: str,
         model: str,
-    ) -> tuple[str, None, None]:
+    ) -> str:
         """
-        Call Claude via the `claude` CLI as a subprocess fallback.
+        Call Claude via the locally-installed `claude` CLI.
 
-        Returns (response_text, None, None) — CLI doesn't report token counts.
+        The CLI uses the user's authenticated Claude session (Max/Pro subscription).
+        Returns the response text.
         """
+        claude_bin = self._get_claude()
         full_prompt = f"{system_prompt}\n\n---\n\n{user_prompt}"
 
         def _sync_call():
             result = subprocess.run(
                 [
-                    "claude",
+                    claude_bin,
                     "--print",
                     "--model", model,
                     "--max-turns", "1",
@@ -236,14 +169,16 @@ class AIService:
                 ],
                 capture_output=True,
                 text=True,
-                timeout=120,
+                timeout=_CLI_TIMEOUT,
+                stdin=subprocess.DEVNULL,
             )
             if result.returncode != 0:
-                raise RuntimeError(f"claude CLI failed (exit {result.returncode}): {result.stderr[:500]}")
+                raise RuntimeError(
+                    f"claude CLI failed (exit {result.returncode}): {result.stderr[:500]}"
+                )
             return result.stdout
 
-        text = await asyncio.to_thread(_sync_call)
-        return text, None, None
+        return await asyncio.to_thread(_sync_call)
 
     # ── Unified call with retry/backoff ───────────────────────────────────────
 
@@ -255,38 +190,26 @@ class AIService:
         prompt_type: str,
     ) -> dict:
         """
-        Call the AI with automatic mode selection, rate-limit backoff, and logging.
+        Call Claude via CLI with retry/backoff and logging.
 
         Returns the parsed JSON response dict.
         """
-        token, model, mode, delay = await self._get_config()
-
-        if not token and mode == "sdk":
-            mode = "cli"
-            logger.warning("No OAuth token set, falling back to CLI mode")
+        model, delay = await self._get_config()
 
         start = time.monotonic()
         last_error: str | None = None
 
         for attempt_idx in range(len(_BACKOFF_SCHEDULE) + 1):
             try:
-                if mode == "sdk":
-                    text, in_tok, out_tok = await self._call_sdk(
-                        system_prompt, user_prompt, model, token,
-                    )
-                else:
-                    text, in_tok, out_tok = await self._call_cli(
-                        system_prompt, user_prompt, model,
-                    )
+                text = await self._call_cli(system_prompt, user_prompt, model)
 
                 elapsed = time.monotonic() - start
                 await _log_ai_usage(
-                    pdf_id, prompt_type, model, in_tok, out_tok,
+                    pdf_id, prompt_type, model, None, None,
                     elapsed, True,
                 )
                 logger.info(
-                    "AI call succeeded (mode=%s, type=%s, %.1fs, in=%s, out=%s)",
-                    mode, prompt_type, elapsed, in_tok, out_tok,
+                    "AI call succeeded (type=%s, %.1fs)", prompt_type, elapsed,
                 )
 
                 parsed = _parse_ai_response(text)
@@ -297,125 +220,65 @@ class AIService:
 
                 return parsed
 
-            except anthropic.AuthenticationError as exc:
-                elapsed = time.monotonic() - start
-                error_msg = f"Authentication failed: {exc}. Refresh your OAuth token."
-                await _log_ai_usage(
-                    pdf_id, prompt_type, model, None, None,
-                    elapsed, False, error_msg,
-                )
-                logger.error("AI auth error (sdk): %s", exc)
-
-                # Try CLI fallback if we were on SDK
-                if mode == "sdk":
-                    logger.info("SDK auth failed, attempting CLI fallback")
-                    mode = "cli"
-                    continue
-
-                return {"error": error_msg}
-
-            except anthropic.RateLimitError as exc:
-                if attempt_idx < len(_BACKOFF_SCHEDULE):
-                    wait = _BACKOFF_SCHEDULE[attempt_idx]
-                    logger.warning("Rate limited, backing off %ds (attempt %d)", wait, attempt_idx + 1)
-                    await asyncio.sleep(wait)
-                    last_error = str(exc)
-                    continue
-                else:
-                    elapsed = time.monotonic() - start
-                    error_msg = f"Rate limited after {len(_BACKOFF_SCHEDULE) + 1} attempts: {exc}"
-                    await _log_ai_usage(
-                        pdf_id, prompt_type, model, None, None,
-                        elapsed, False, error_msg,
-                    )
-                    return {"error": error_msg}
-
             except Exception as exc:
                 elapsed = time.monotonic() - start
                 error_msg = f"{type(exc).__name__}: {exc}"
-                logger.error("AI call failed (mode=%s): %s", mode, error_msg)
+                last_error = error_msg
 
-                # Try CLI fallback if SDK failed for a non-auth reason
-                if mode == "sdk":
-                    logger.info("SDK call failed, attempting CLI fallback")
-                    mode = "cli"
-                    last_error = error_msg
+                # Retry on transient errors
+                if attempt_idx < len(_BACKOFF_SCHEDULE):
+                    wait = _BACKOFF_SCHEDULE[attempt_idx]
+                    logger.warning(
+                        "AI call failed (attempt %d), retrying in %ds: %s",
+                        attempt_idx + 1, wait, error_msg,
+                    )
+                    await asyncio.sleep(wait)
                     continue
 
+                logger.error("AI call failed after %d attempts: %s", attempt_idx + 1, error_msg)
                 await _log_ai_usage(
                     pdf_id, prompt_type, model, None, None,
                     elapsed, False, error_msg,
                 )
                 return {"error": error_msg}
 
-        # Should not reach here, but just in case
         return {"error": f"AI call failed after retries: {last_error}"}
 
     # ── Public API ────────────────────────────────────────────────────────────
 
     async def test_connection(self) -> dict:
         """
-        Test if the AI connection works.
+        Test if the claude CLI is available and authenticated.
 
-        Sends a trivial prompt and checks for a response.
         Returns {"success": bool, "mode": str, "model": str, "error": str | None}.
         """
-        token, model, mode, _ = await self._get_config()
+        model, _ = await self._get_config()
 
-        if not token and mode == "sdk":
-            mode = "cli"
-
-        start = time.monotonic()
-
+        # Step 1: Check that the claude binary exists
         try:
-            if mode == "sdk":
-                text, _, _ = await self._call_sdk(
-                    "Respond with exactly: OK",
-                    "Test connection. Reply OK.",
-                    model,
-                    token,
-                )
-            else:
-                text, _, _ = await self._call_cli(
-                    "Respond with exactly: OK",
-                    "Test connection. Reply OK.",
-                    model,
-                )
+            claude_bin = self._get_claude()
+        except FileNotFoundError as exc:
+            return {"success": False, "mode": "cli", "model": model, "error": str(exc)}
+
+        # Step 2: Send a test prompt
+        start = time.monotonic()
+        try:
+            text = await self._call_cli(
+                "Respond with exactly: OK",
+                "Test connection. Reply OK.",
+                model,
+            )
 
             elapsed = time.monotonic() - start
             await _log_ai_usage(None, "test_connection", model, None, None, elapsed, True)
-            logger.info("AI connection test passed (mode=%s, model=%s, %.1fs)", mode, model, elapsed)
-            return {"success": True, "mode": mode, "model": model, "error": None}
-
-        except anthropic.AuthenticationError as exc:
-            elapsed = time.monotonic() - start
-            error = f"Authentication failed: {exc}"
-            await _log_ai_usage(None, "test_connection", model, None, None, elapsed, False, error)
-
-            # Try CLI fallback
-            if mode == "sdk":
-                try:
-                    text, _, _ = await self._call_cli(
-                        "Respond with exactly: OK",
-                        "Test connection. Reply OK.",
-                        model,
-                    )
-                    elapsed = time.monotonic() - start
-                    await _log_ai_usage(None, "test_connection", model, None, None, elapsed, True)
-                    return {"success": True, "mode": "cli", "model": model, "error": None}
-                except Exception as cli_exc:
-                    elapsed = time.monotonic() - start
-                    error = f"SDK auth failed ({exc}), CLI also failed ({cli_exc})"
-                    await _log_ai_usage(None, "test_connection", model, None, None, elapsed, False, error)
-                    return {"success": False, "mode": mode, "model": model, "error": error}
-
-            return {"success": False, "mode": mode, "model": model, "error": error}
+            logger.info("AI connection test passed (model=%s, %.1fs)", model, elapsed)
+            return {"success": True, "mode": "cli", "model": model, "error": None}
 
         except Exception as exc:
             elapsed = time.monotonic() - start
             error = f"{type(exc).__name__}: {exc}"
             await _log_ai_usage(None, "test_connection", model, None, None, elapsed, False, error)
-            return {"success": False, "mode": mode, "model": model, "error": error}
+            return {"success": False, "mode": "cli", "model": model, "error": error}
 
     async def verify_extraction(
         self,

@@ -300,67 +300,60 @@ class PipelineService:
         )
 
         # ── Step 2: AI verification ──────────────────────────────────────────
-        oauth_token = await self._get_setting_str("oauth_token")
         final_fields = extraction_results["fields"]
 
-        if oauth_token:
-            try:
-                _, full_text = extract_tables_from_pdf(file_path)
-                knowledge_base = await knowledge_service.build_knowledge_injection()
+        try:
+            _, full_text = extract_tables_from_pdf(file_path)
+            knowledge_base = await knowledge_service.build_knowledge_injection()
 
-                ai_result = await self.ai_service.verify_extraction(
-                    extraction_results=extraction_results,
-                    raw_pdf_text=full_text,
-                    fiscal_year=fiscal_year,
-                    company_name=company_name,
-                    knowledge_base=knowledge_base,
-                    pdf_id=pdf_id,
+            ai_result = await self.ai_service.verify_extraction(
+                extraction_results=extraction_results,
+                raw_pdf_text=full_text,
+                fiscal_year=fiscal_year,
+                company_name=company_name,
+                knowledge_base=knowledge_base,
+                pdf_id=pdf_id,
+            )
+
+            if "error" not in ai_result:
+                final_fields = await self.ai_service.merge_results(
+                    extraction_results, ai_result,
                 )
+                extraction_results["fields"] = final_fields
 
-                if "error" not in ai_result:
-                    final_fields = await self.ai_service.merge_results(
-                        extraction_results, ai_result,
-                    )
-                    extraction_results["fields"] = final_fields
+                n_verified = len(ai_result.get("verified_fields", []))
+                n_corrected = len(ai_result.get("corrected_fields", []))
+                n_new = len(ai_result.get("new_fields", []))
+                n_flagged = len(ai_result.get("flagged_fields", []))
+                n_kb = len(ai_result.get("knowledge_updates", []))
 
-                    n_verified = len(ai_result.get("verified_fields", []))
-                    n_corrected = len(ai_result.get("corrected_fields", []))
-                    n_new = len(ai_result.get("new_fields", []))
-                    n_flagged = len(ai_result.get("flagged_fields", []))
-                    n_kb = len(ai_result.get("knowledge_updates", []))
-
-                    await ws_manager.broadcast(create_event(AI_VERIFICATION_COMPLETE, {
-                        "pdf_id": pdf_id, "verified": n_verified,
-                        "corrected": n_corrected, "new_fields": n_new,
-                        "flagged": n_flagged, "knowledge_updates": n_kb,
-                    }))
-                    await self._log_event(
-                        pdf_id, company_id, "ai_verification_complete",
-                        f"AI: verified={n_verified} corrected={n_corrected} new={n_new} flagged={n_flagged}",
-                    )
-
-                    # Persist knowledge updates
-                    await self._apply_knowledge_updates(ai_result, company_id, fiscal_year)
-                else:
-                    error_msg = ai_result["error"]
-                    await self._log_event(
-                        pdf_id, company_id, "ai_verification_failed", error_msg,
-                    )
-                    if "Authentication failed" in error_msg:
-                        await ws_manager.broadcast(create_event(AUTH_ERROR, {
-                            "message": "OAuth token expired. Please refresh your token.",
-                        }))
-                        # Continue with rule-based results only — don't pause the whole pipeline
-            except Exception as exc:
-                logger.error("AI verification failed for %s: %s", pdf_id, exc)
+                await ws_manager.broadcast(create_event(AI_VERIFICATION_COMPLETE, {
+                    "pdf_id": pdf_id, "verified": n_verified,
+                    "corrected": n_corrected, "new_fields": n_new,
+                    "flagged": n_flagged, "knowledge_updates": n_kb,
+                }))
                 await self._log_event(
-                    pdf_id, company_id, "ai_verification_error", str(exc),
+                    pdf_id, company_id, "ai_verification_complete",
+                    f"AI: verified={n_verified} corrected={n_corrected} new={n_new} flagged={n_flagged}",
                 )
-        else:
-            await ws_manager.broadcast(create_event(LOG, {
-                "message": f"AI verification skipped for {company_name} {fiscal_year} — no OAuth token",
-                "level": "warning",
-            }))
+
+                # Persist knowledge updates
+                await self._apply_knowledge_updates(ai_result, company_id, fiscal_year)
+            else:
+                error_msg = ai_result["error"]
+                await self._log_event(
+                    pdf_id, company_id, "ai_verification_failed", error_msg,
+                )
+                if "CLI" in error_msg or "claude" in error_msg.lower():
+                    await ws_manager.broadcast(create_event(AUTH_ERROR, {
+                        "message": "Claude CLI error. Check that the CLI is installed and authenticated.",
+                    }))
+                # Continue with rule-based results only
+        except Exception as exc:
+            logger.error("AI verification failed for %s: %s", pdf_id, exc)
+            await self._log_event(
+                pdf_id, company_id, "ai_verification_error", str(exc),
+            )
 
         # ── Step 3: Save extraction results ──────────────────────────────────
         await self.extraction_service.save_extraction_results(
@@ -450,16 +443,6 @@ class PipelineService:
         Returns the final status: "passed" or "manual_review".
         """
         max_retries = int(await self._get_setting("max_retries", 3))
-        oauth_token = await self._get_setting_str("oauth_token")
-
-        if not oauth_token:
-            # Can't retry without AI — go straight to manual review
-            await self._set_pdf_status(pdf_id, "manual_review")
-            await self._log_event(
-                pdf_id, company_id, "retry_skipped",
-                "No OAuth token — cannot retry with AI, moved to manual review",
-            )
-            return "manual_review"
 
         # Get current attempt count
         db = await get_db()
