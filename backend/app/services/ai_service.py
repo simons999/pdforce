@@ -14,6 +14,7 @@ import subprocess
 import time
 
 import anthropic
+import httpx
 
 from app.core.ai_prompts import (
     EXTRACTION_SYSTEM_PROMPT,
@@ -32,6 +33,9 @@ _MAX_OUTPUT_TOKENS = 4096
 
 # Request timeout in seconds
 _REQUEST_TIMEOUT = 60.0
+
+# Anthropic API endpoint
+_ANTHROPIC_API_URL = "https://api.anthropic.com/v1/messages"
 
 
 async def _read_setting(key: str) -> str:
@@ -120,14 +124,23 @@ class AIService:
         token: str,
     ) -> tuple[str, int | None, int | None]:
         """
-        Call Claude via the Anthropic SDK.
+        Call Claude via the Anthropic API.
+
+        Detects token type:
+        - OAuth/setup-token (sk-ant-oat*): direct HTTP with Bearer auth
+        - API key (sk-ant-api*): standard SDK with x-api-key
 
         Returns (response_text, input_tokens, output_tokens).
         Raises on auth or API errors.
         """
-        client = anthropic.Anthropic(auth_token=token)
+        is_oauth = token.startswith("sk-ant-oat")
 
-        # Run the synchronous SDK call in a thread to avoid blocking the event loop
+        if is_oauth:
+            return await self._call_oauth(system_prompt, user_prompt, model, token)
+
+        # Standard API key path — use SDK normally
+        client = anthropic.Anthropic(api_key=token)
+
         def _sync_call():
             return client.messages.create(
                 model=model,
@@ -142,6 +155,59 @@ class AIService:
         text = response.content[0].text if response.content else ""
         input_tokens = getattr(response.usage, "input_tokens", None)
         output_tokens = getattr(response.usage, "output_tokens", None)
+        return text, input_tokens, output_tokens
+
+    async def _call_oauth(
+        self,
+        system_prompt: str,
+        user_prompt: str,
+        model: str,
+        token: str,
+    ) -> tuple[str, int | None, int | None]:
+        """
+        Call Claude API using an OAuth setup-token with Bearer authentication.
+
+        Makes a direct HTTP request to avoid SDK telemetry headers that may
+        cause Anthropic to reject OAuth tokens from non-Claude-Code clients.
+        """
+        headers = {
+            "Authorization": f"Bearer {token}",
+            "Content-Type": "application/json",
+            "anthropic-version": "2023-06-01",
+        }
+        payload = {
+            "model": model,
+            "max_tokens": _MAX_OUTPUT_TOKENS,
+            "system": system_prompt,
+            "messages": [{"role": "user", "content": user_prompt}],
+        }
+
+        async with httpx.AsyncClient(timeout=_REQUEST_TIMEOUT) as client:
+            resp = await client.post(_ANTHROPIC_API_URL, headers=headers, json=payload)
+
+        if resp.status_code == 401:
+            raise anthropic.AuthenticationError(
+                message=f"Error code: {resp.status_code} - {resp.text}",
+                response=resp,
+                body=resp.json() if resp.headers.get("content-type", "").startswith("application/json") else None,
+            )
+        if resp.status_code == 429:
+            raise anthropic.RateLimitError(
+                message=f"Error code: {resp.status_code} - {resp.text}",
+                response=resp,
+                body=resp.json() if resp.headers.get("content-type", "").startswith("application/json") else None,
+            )
+        if resp.status_code >= 400:
+            raise anthropic.APIError(
+                message=f"Error code: {resp.status_code} - {resp.text}",
+                request=resp.request,
+                body=resp.json() if resp.headers.get("content-type", "").startswith("application/json") else None,
+            )
+
+        data = resp.json()
+        text = data["content"][0]["text"] if data.get("content") else ""
+        input_tokens = data.get("usage", {}).get("input_tokens")
+        output_tokens = data.get("usage", {}).get("output_tokens")
         return text, input_tokens, output_tokens
 
     # ── CLI fallback ──────────────────────────────────────────────────────────
