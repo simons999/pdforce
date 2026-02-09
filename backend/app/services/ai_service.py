@@ -125,7 +125,7 @@ class AIService:
         Returns (response_text, input_tokens, output_tokens).
         Raises on auth or API errors.
         """
-        client = anthropic.Anthropic(api_key=token)
+        client = anthropic.Anthropic(auth_token=token)
 
         # Run the synchronous SDK call in a thread to avoid blocking the event loop
         def _sync_call():

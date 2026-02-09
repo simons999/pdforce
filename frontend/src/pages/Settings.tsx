@@ -123,7 +123,7 @@ export default function SettingsPage() {
               </Button>
             </div>
             <p className="text-xs text-muted-foreground">
-              Generate this by running <code className="font-mono bg-muted px-1 py-0.5 rounded text-xs">claude setup-token</code> in your terminal.
+              Generate this by running <code className="font-mono bg-muted px-1 py-0.5 rounded text-xs">claude oauth token</code> in your terminal.
             </p>
             {connectionStatus && (
               <div className="flex items-center gap-1.5 text-xs">
