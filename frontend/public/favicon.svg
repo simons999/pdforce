@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+  <!-- Page body -->
+  <path d="M12 4h28l12 12v40a4 4 0 0 1-4 4H16a4 4 0 0 1-4-4V8a4 4 0 0 1 4-4z" fill="#fff" stroke="#1e3a5f" stroke-width="2.5"/>
+  <!-- Folded corner -->
+  <path d="M40 4v8a4 4 0 0 0 4 4h8" fill="#e8eef4" stroke="#1e3a5f" stroke-width="2.5" stroke-linejoin="round"/>
+  <!-- Text lines -->
+  <rect x="20" y="26" width="24" height="2.5" rx="1.25" fill="#3b82f6"/>
+  <rect x="20" y="33" width="20" height="2.5" rx="1.25" fill="#3b82f6" opacity="0.6"/>
+  <rect x="20" y="40" width="22" height="2.5" rx="1.25" fill="#3b82f6" opacity="0.4"/>
+  <rect x="20" y="47" width="16" height="2.5" rx="1.25" fill="#3b82f6" opacity="0.25"/>
+</svg>
