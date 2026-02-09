@@ -21,7 +21,7 @@ interface ProjectPayload {
 }
 
 interface SettingsPayload {
-  claude_token?: string;
+  oauth_token?: string;
   max_retries?: number;
   confidence_threshold?: number;
   auto_learn?: boolean;
@@ -76,6 +76,11 @@ export const api = {
     request<SettingsPayload>('/settings', {
       method: 'PUT',
       body: JSON.stringify(data),
+    }),
+
+  testAIConnection: () =>
+    request<{ success: boolean; mode: string; model: string; error: string | null }>('/settings/test-connection', {
+      method: 'POST',
     }),
 
   getSectors: () => request<SectorPayload[]>('/sectors'),

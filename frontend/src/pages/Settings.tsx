@@ -34,9 +34,25 @@ export default function SettingsPage() {
   const handleTestConnection = async () => {
     setTesting(true);
     try {
-      await api.healthCheck();
-      setConnectionStatus('connected');
-      toast({ title: 'Connection successful', description: 'Backend is reachable.' });
+      // Save the token to the backend first so the test can use it
+      if (localToken) {
+        await api.updateSettings({ oauth_token: localToken });
+      }
+      const result = await api.testAIConnection();
+      if (result.success) {
+        setConnectionStatus('connected');
+        toast({
+          title: 'AI connection successful',
+          description: `Connected via ${result.mode} using ${result.model}`,
+        });
+      } else {
+        setConnectionStatus('not-configured');
+        toast({
+          title: 'AI connection failed',
+          description: result.error || 'Could not reach Claude API.',
+          variant: 'destructive',
+        });
+      }
     } catch {
       setConnectionStatus('not-configured');
       toast({
@@ -60,7 +76,7 @@ export default function SettingsPage() {
 
     try {
       await api.updateSettings({
-        claude_token: localToken,
+        oauth_token: localToken,
         max_retries: localRetries,
         confidence_threshold: localThreshold,
         auto_learn: localAutoLearn,
