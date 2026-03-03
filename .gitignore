@@ -33,3 +33,17 @@ Thumbs.db
 
 # Knowledge base (runtime data)
 backend/knowledge_base/
+
+# Local dev setup (personal, not for sharing)
+.claude/
+start.sh
+package.json
+package-lock.json
+
+# ai-cli-proxy-api (Go proxy subfolder)
+ai-cli-proxy-api/ai-cli-proxy-api
+ai-cli-proxy-api/logs/*
+ai-cli-proxy-api/auths/*
+!ai-cli-proxy-api/auths/.gitkeep
+ai-cli-proxy-api/bin/*
+!ai-cli-proxy-api/bin/.gitkeep
